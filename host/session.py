@@ -96,6 +96,12 @@ def open_session(root: Path, *, git: GitRunner) -> Session:
             from host.session_initialization import recover as recover_initialization
             from host.session_transaction import recover
             recover_initialization(root, git, owned)
+            paths = {entry.path for entry in owned.walk(max_entries=1_000_000)}
+            if ".vise-host/intents/acceptance.json" in paths:
+                from host.acceptance_adoption import reconcile_acceptance
+                reconcile_acceptance(root, git=git, _owned=owned)
+            elif ".vise-host/intents/acceptance.json.new" in paths:
+                raise RecoveryRequired("unpublished acceptance ownership is not recoverable")
             recover(root, git, owned)
             session = _load_session(root, git, owned)
             _observe_locked(session, owned)
@@ -236,7 +242,14 @@ def _observe_locked(session: Session, owned: OwnedDirectory) -> MaterializationR
         raise SessionError("Git work tree is not clean")
     candidate = _observe_entries(owned, session.candidate.entries)
     operator = _observe_entries(owned, session.operator.files)
-    _validate_observed_paths(owned, session.candidate.entries, session.operator.files)
+    from host.acceptance_adoption import retained_paths
+    from host.acceptance_evidence import AcceptanceError
+    try:
+        files, directories = retained_paths(owned, session)
+    except AcceptanceError as error:
+        raise SessionError("retained acceptance evidence is invalid") from error
+    _validate_observed_paths(owned, session.candidate.entries, session.operator.files,
+                             registered_files=files, registered_directories=directories)
     return MaterializationResult(session.assembly, candidate, operator)
 
 
@@ -576,6 +589,18 @@ def _validate_json_lines(data: bytes) -> None:
         value = _decode_canonical_json(line, "operation")
         if type(value) is not dict:
             raise SessionError("operation record is invalid")
+        if value.get("operation") == "acceptance":
+            from host.acceptance_adoption import validate_terminal
+            from host.acceptance_evidence import AcceptanceError
+            try:
+                validate_terminal(value)
+            except AcceptanceError as error:
+                raise SessionError("acceptance chronology is invalid") from error
+            prior = seen.get(value["q"])
+            if prior is not None and prior != line:
+                raise SessionError("operation id conflicts")
+            seen[value["q"]] = line
+            continue
         initial = value.get("operation") == "initialize"
         fields = {"operation", "phase", "q", "requested", "outcome"}
         if not initial:

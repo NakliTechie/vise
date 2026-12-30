@@ -212,6 +212,10 @@ def _check_recovery(owned, value, prior, requested, *, complete):
 def _validate_paths(owned, value, prior, requested, *, requested_live=False):
     files, directories = _registered(value, prior, requested)
     stages = {_copy_stage(value, path) for path in files}
+    from host.acceptance_adoption import retained_paths
+    acceptance_files, acceptance_directories = retained_paths(owned, prior)
+    files.update({path: None for path in acceptance_files})
+    directories.update(acceptance_directories)
     files.update({INTENT: None, INTENT + ".new": None,
                   ".vise-host/session.json.new": None, value["recovery"] + "/index": None})
     if value["phase"] == "PREPARING":
